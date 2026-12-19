@@ -5,8 +5,7 @@ from time import sleep
 from sqlalchemy.orm import Session
 from settings import ENGINE, TWITTER_TOKEN
 from database import Link, Tweet, Tasks, WebhookMode
-from datetime import datetime
-from selenium.webdriver.common.keys import Keys
+from datetime import datetime, timezone
 import requests
 from jinja2 import Template
 from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
@@ -50,11 +49,14 @@ def run_after_browser_open(browser, session):
 
             for tweet in reversed(browser.find_elements(By.TAG_NAME, 'article')[:10]):
                 try:
-                    time = tweet.find_element(By.TAG_NAME, 'time').get_attribute('datetime')
+                    # X dropped <time>; the permalink is the status link showing the relative time ("8h")
+                    href = tweet.find_element(By.XPATH, './/a[contains(@href, "/status/")][normalize-space()]').get_attribute('href')
                 except (NoSuchElementException, StaleElementReferenceException):
                     continue
 
-                time = datetime.strptime(time, '%Y-%m-%dT%H:%M:%S.000Z')
+                _, _, _, tweet_user, _, tweet_id = href.split('?')[0].split('/')[:6]
+                # Snowflake ID -> creation time; truncated to seconds like the old <time> value
+                time = datetime.fromtimestamp(((int(tweet_id) >> 22) + 1288834974657) // 1000, timezone.utc).replace(tzinfo=None)
                 print(f'Found timeline item from {username} at {time}')
 
                 result = session.query(Tweet).filter(
@@ -62,16 +64,6 @@ def run_after_browser_open(browser, session):
                 ).first()
 
                 if result is None:
-                    tweet.send_keys(Keys.CONTROL + Keys.RETURN)
-                    browser.switch_to.window(get_first_new_window(browser, registered_windows))
-
-                    while browser.current_url == 'about:blank':
-                        sleep(1)
-
-                    _, _, _, tweet_user, _, tweet_id = browser.current_url.split('/')
-                    browser.close()
-                    browser.switch_to.window(window)
-
                     result = Tweet(timeline_user=username, timeline_when=time,
                                    tweet_user=tweet_user, tweet_id=tweet_id)
                     session.add(result)
